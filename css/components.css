@@ -1895,3 +1895,17 @@ img, svg, video, iframe, table, pre { max-width: 100%; }
   .collab-card__emblem::before { animation: none; }
   .collab-card:hover .collab-card__watermark { transform: none; }
 }
+
+/* =====================================================================
+   SÉCURITÉ — champ piège anti-robots (« honeypot »)
+   Invisible et inaccessible pour un humain (hors écran, retiré du clavier
+   et des lecteurs d'écran). Un robot qui remplit tous les champs le
+   remplit aussi → sa demande est ignorée.
+   ===================================================================== */
+.hp-field {
+  position: absolute !important;
+  left: -10000px !important;
+  top: auto;
+  width: 1px; height: 1px;
+  overflow: hidden;
+}

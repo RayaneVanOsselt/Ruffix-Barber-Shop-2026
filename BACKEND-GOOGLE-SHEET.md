@@ -94,6 +94,12 @@ DureeMin) pour bloquer un moment — pratique pour un rendez-vous pris par tél�
   automatiquement côté client.
 - **Anti double-réservation** : si deux personnes visent le même créneau en même
   temps, le script en accepte une seule et affiche à l'autre « créneau déjà pris ».
+- **Sécurité (version 9 du script)** : le web app est public, donc le script
+  vérifie chaque demande reçue — date réelle et à venir, heure sur la grille de
+  15 min, durée plausible, e-mail / téléphone valides, taille limitée. Les textes
+  sont enregistrés comme **texte brut** (impossible d'injecter une formule dans
+  le Sheet), un champ piège bloque les robots, les doublons (double clic) sont
+  ignorés et au-delà de **20 demandes en 10 minutes** le script refuse (anti-spam).
 - **Si le Sheet est injoignable** (rare), le site ne bloque pas le client : la
   demande part quand même par email, et tu gères manuellement. Aucune demande n'est perdue.
 - **Après avoir modifié le script** (`Code.gs`), il faut **redéployer** :

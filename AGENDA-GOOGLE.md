@@ -32,6 +32,9 @@ Le script ajoute 3 colonnes à ta feuille (créées toutes seules) :
 `K = Notes`, `L = ID Agenda`, `M = Sync`.
 👉 **Ne touche pas aux colonnes L et M** : ce sont elles qui relient chaque
 réservation à son événement (pour le retrouver, le modifier ou le supprimer).
+Depuis la **version 9** du script, même si elles sont abîmées (lignes recopiées,
+événements effacés à la main, agenda recréé…), la synchro se répare toute seule
+au passage suivant.
 
 ---
 
@@ -50,16 +53,37 @@ C'est fini. Au premier lancement, le script :
 - crée le calendrier **« Rufix Barber — Réservations »** ;
 - installe 2 déclencheurs automatiques :
   - **à chaque modification** de la feuille → synchro immédiate ;
-  - **toutes les minutes** → filet de sécurité (rattrape les nouvelles résas du site) ;
+  - **toutes les 5 minutes** → filet de sécurité (recrée un événement effacé par erreur,
+    rattrape un changement manqué). *Pas plus souvent : un compte Google gratuit n'a droit
+    qu'à 90 min de déclencheurs par jour ; au-delà, toute la synchro s'arrête jusqu'au lendemain.*
 - synchronise tout de suite les réservations déjà présentes.
 
-### (Optionnel) Synchro *vraiment* instantanée pour les résas du site
+### Redéployer le web app (indispensable après chaque mise à jour du code)
 
-La feuille reçoit les résas du site via le **web app**. Pour que l'événement
-soit créé **à la seconde** (au lieu de ≤ 1 min via le filet de sécurité),
-il faut **redéployer** le web app après avoir collé le nouveau code :
-**Déployer → Gérer les déploiements → ✏️ → Nouvelle version → Déployer**.
-Sans ce redéploiement, tout fonctionne quand même — juste avec ≤ 1 minute de délai.
+Le site parle au script via le **web app**. Après avoir collé un nouveau code,
+il faut **redéployer** pour que le site utilise la nouvelle version (sécurité du
+formulaire comprise) :
+**Déployer → Gérer les déploiements → ✏️ → Version : Nouvelle version → Déployer**.
+L'URL `/exec` reste la même : rien à changer dans `js/config.js`.
+
+Vérification : ouvre l'URL `/exec` dans ton navigateur → tu dois lire `"version":9`.
+
+---
+
+## 🩺 Si les rendez-vous ne s'affichent pas dans l'Agenda
+
+1. Menu **Rufix Agenda → 🩺 Diagnostic**. Il affiche, sans rien modifier :
+   l'onglet trouvé, le nombre de RDV « Confirmé », l'agenda utilisé (nom + ID),
+   le nombre d'événements présents, les déclencheurs installés et le résultat
+   (ou l'erreur) de la dernière synchro.
+2. Menu **Rufix Agenda → 🛠️ Réparer l'agenda** : resynchronise tout de force
+   (recrée les événements manquants, corrige ceux qui ne correspondent plus,
+   retire les doublons). Les événements passés et ceux que tu as ajoutés à la
+   main ne sont jamais touchés.
+3. Dans Google Agenda, vérifie que **« Rufix Barber — Réservations »** est bien
+   coché dans « Mes agendas ». Si le Diagnostic signale **plusieurs agendas du
+   même nom**, compare l'ID affiché avec celui de *Paramètres de l'agenda →
+   Intégrer l'agenda → ID de l'agenda*, et n'affiche que le bon.
 
 ---
 
@@ -80,9 +104,14 @@ Dans **Google Agenda** (calendar.google.com), à gauche, survole
 - **Aucun doublon** : chaque ligne garde l'ID de son événement (colonne L). Le
   script met à jour l'événement existant au lieu d'en recréer un.
 - **Annulation** : passe le **Statut** de la ligne à `Annulé` (ou `Refusé`) →
-  l'événement disparaît de l'agenda. (Supprimer la ligne entière du Sheet ne
-  supprime pas l'événement : préfère le statut `Annulé`.)
+  l'événement disparaît de l'agenda. Supprimer la ligne entière retire aussi
+  l'événement **s'il est à venir** (les RDV passés restent comme historique),
+  mais le statut `Annulé` reste préférable : il garde une trace.
+- **Saisie à la main** : la date peut s'écrire `2026-12-05` ou `5/12/2026`,
+  l'heure `19:00`, `19h00` ou `19h`.
 - **Sécurité** : rien n'est exposé publiquement ; la synchro tourne sous ton
   compte Google. Si l'agenda est momentanément indisponible, l'enregistrement
   de la réservation n'est jamais bloqué.
 - **Menu → « 2) Synchroniser maintenant »** : force une resynchro à la demande.
+- **E-mail de confirmation** : il n'est envoyé que pour un RDV **à venir**. Une
+  ligne « Confirmé » dont le RDV est déjà passé n'envoie rien au client.

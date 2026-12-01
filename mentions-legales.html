@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>Mentions légales — Rufix Barber</title>
   <meta name="description" content="Mentions légales du salon de barbier Rufix Barber." />
   <meta name="robots" content="noindex, follow" />
@@ -89,6 +92,6 @@
 
   <script src="js/config.js?v=20260908c"></script>
   <script src="js/assistant.js?v=20260908c" defer></script>
-  <script>document.getElementById("year").textContent = new Date().getFullYear();</script>
+  <script src="js/annee.js?v=20261201" defer></script>
 </body>
 </html>

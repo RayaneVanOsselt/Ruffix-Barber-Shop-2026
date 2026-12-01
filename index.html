@@ -4,6 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 
+  <!-- ======================== SÉCURITÉ ========================
+       Content-Security-Policy : liste blanche de ce que la page a le droit
+       de charger. Bloque l'exécution de tout script injecté (XSS) et toute
+       fuite de données vers un site non prévu.
+         script-src  : nos fichiers + EmailJS (version figée)
+         connect-src : Google Apps Script (réservations / avis) + EmailJS
+       👉 Si tu ajoutes un widget (Instagram, avis Google…) dans config.js,
+          ajoute aussi son domaine dans script-src (voir js/config.js, sections 10 et 11). -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/@emailjs/browser@4.4.1/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://api.emailjs.com; frame-src https:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+
   <!-- ============================ SEO ============================ -->
   <title>Rufix Barber — Barbier & salon de coiffure homme</title>
   <meta name="description"
@@ -44,28 +56,13 @@
         rel="stylesheet" />
 
   <!-- ============= Animation d'entrée : décision immédiate =============
-       Exécuté AVANT l'affichage pour éviter tout flash du hero :
-       - html.motion : animations autorisées (pas de « réduire les animations »)
-       - html.has-intro : l'intro s'affiche (1re visite de la session, sans ancre)
-       Sécurité : si js/intro.js ne se charge pas, tout redevient visible. -->
-  <script>
-    (function () {
-      var d = document.documentElement;
-      if (!window.matchMedia || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-      d.classList.add("motion");
-      var seen = false;
-      try { seen = sessionStorage.getItem("rufix_intro_seen") === "1"; } catch (e) {}
-      var deepLink = location.hash && location.hash !== "#accueil";
-      if (!seen && !deepLink) d.classList.add("has-intro");
-      window.__rufixIntroFailsafe = setTimeout(function () {
-        d.classList.remove("motion", "has-intro");
-      }, 8000);
-    })();
-  </script>
+       Exécuté AVANT l'affichage pour éviter tout flash du hero (voir js/boot.js).
+       Volontairement SANS « defer » : il doit tourner tout de suite. -->
+  <script src="js/boot.js?v=20261201"></script>
 
   <!-- ========================= Styles ========================= -->
   <link rel="stylesheet" href="css/base.css?v=20261010" />
-  <link rel="stylesheet" href="css/components.css?v=20261010" />
+  <link rel="stylesheet" href="css/components.css?v=20261201" />
   <link rel="stylesheet" href="css/animations.css?v=20261010" />
 
   <!-- ============= Données structurées (SEO local) =============
@@ -430,22 +427,28 @@
             <div class="field-row">
               <div class="field">
                 <label for="prenom"><span data-i18n="form.prenom">Prénom</span> <span class="req">*</span></label>
-                <input class="input" type="text" id="prenom" name="prenom" autocomplete="given-name" required />
+                <input class="input" type="text" id="prenom" name="prenom" autocomplete="given-name" maxlength="60" required />
               </div>
               <div class="field">
                 <label for="nom"><span data-i18n="form.nom">Nom</span> <span class="req">*</span></label>
-                <input class="input" type="text" id="nom" name="nom" autocomplete="family-name" required />
+                <input class="input" type="text" id="nom" name="nom" autocomplete="family-name" maxlength="60" required />
               </div>
             </div>
             <div class="field-row">
               <div class="field">
                 <label for="telephone"><span data-i18n="form.tel">Téléphone</span> <span class="req">*</span></label>
-                <input class="input" type="tel" id="telephone" name="telephone" autocomplete="tel" required />
+                <input class="input" type="tel" id="telephone" name="telephone" autocomplete="tel" maxlength="30"
+                       pattern="[0-9+ \(\)\.\/\-]{6,30}" title="Chiffres, espaces et + ( ) . / - uniquement" required />
               </div>
               <div class="field">
                 <label for="email"><span data-i18n="form.email">Email</span> <span class="req">*</span></label>
-                <input class="input" type="email" id="email" name="email" autocomplete="email" required />
+                <input class="input" type="email" id="email" name="email" autocomplete="email" maxlength="120" required />
               </div>
+            </div>
+            <!-- Champ piège anti-robots : invisible pour les humains, doit rester vide -->
+            <div class="hp-field" aria-hidden="true">
+              <label for="website">Ne pas remplir</label>
+              <input type="text" id="website" name="website" tabindex="-1" autocomplete="off" />
             </div>
 
             <!-- Récapitulatif de confirmation -->
@@ -640,6 +643,11 @@
                         data-i18n-ph="rev.comPh" placeholder="Partagez votre expérience…"></textarea>
               <span class="review-count" id="rvCount">0 / 500</span>
             </div>
+            <!-- Champ piège anti-robots : invisible pour les humains, doit rester vide -->
+            <div class="hp-field" aria-hidden="true">
+              <label for="rv-website">Ne pas remplir</label>
+              <input type="text" id="rv-website" name="website" tabindex="-1" autocomplete="off" />
+            </div>
             <button type="submit" class="btn btn--block" data-i18n="rev.publish">Publier mon avis</button>
             <div class="booking-feedback" id="reviewFeedback"></div>
           </form>
@@ -706,9 +714,9 @@
               <span class="collab-card__emblem">
                 <!-- Dépose le logo dans images/blue-star-united.png (fond transparent de préférence).
                      Tant qu'il est absent, l'étoile de repli s'affiche automatiquement. -->
+                <!-- Repli si l'image manque : géré par js/main.js (initLogoFallback) -->
                 <img class="collab-card__logo" src="images/blue-star-united.png"
-                     alt="Logo Blue Star United Football Club" loading="lazy" decoding="async"
-                     onerror="var f=this.parentNode.querySelector('.collab-card__emblem-fallback');if(f){f.hidden=false;}this.remove();" />
+                     alt="Logo Blue Star United Football Club" loading="lazy" decoding="async" />
                 <span class="collab-card__emblem-fallback" hidden aria-hidden="true"><svg class="icon"><use href="#i-star"></use></svg></span>
               </span>
             </div>
@@ -863,16 +871,21 @@
             <form id="contactForm" novalidate>
               <div class="field">
                 <label for="c-nom"><span data-i18n="form.nom">Nom</span> <span class="req">*</span></label>
-                <input class="input" type="text" id="c-nom" name="nom" autocomplete="name" required />
+                <input class="input" type="text" id="c-nom" name="nom" autocomplete="name" maxlength="60" required />
               </div>
               <div class="field">
                 <label for="c-email"><span data-i18n="form.email">Email</span> <span class="req">*</span></label>
-                <input class="input" type="email" id="c-email" name="email" autocomplete="email" required />
+                <input class="input" type="email" id="c-email" name="email" autocomplete="email" maxlength="120" required />
               </div>
               <div class="field">
                 <label for="c-message"><span data-i18n="contact.msg">Message</span> <span class="req">*</span></label>
-                <textarea class="textarea" id="c-message" name="message" required
+                <textarea class="textarea" id="c-message" name="message" maxlength="2000" required
                           placeholder="Votre message…" data-i18n-ph="contact.msgPh"></textarea>
+              </div>
+              <!-- Champ piège anti-robots : invisible pour les humains, doit rester vide -->
+              <div class="hp-field" aria-hidden="true">
+                <label for="c-website">Ne pas remplir</label>
+                <input type="text" id="c-website" name="website" tabindex="-1" autocomplete="off" />
               </div>
               <button type="submit" class="btn btn--block" data-i18n="contact.send">Envoyer le message</button>
               <div class="booking-feedback" id="contactFeedback"></div>
@@ -979,13 +992,16 @@
        bascule automatiquement sur le repli mailto (aucune erreur). -->
   <!-- intro.js juste après i18n.js (titre déjà traduit) et AVANT le CDN :
        l'intro démarre sans attendre le téléchargement d'EmailJS. -->
+  <!-- EmailJS : version FIGÉE (4.4.1) + empreinte « integrity » : si le fichier
+       du CDN était modifié (piratage du CDN), le navigateur refuserait de l'exécuter. -->
   <script src="js/config.js?v=20261010" defer></script>
   <script src="js/i18n.js?v=20261010" defer></script>
   <script src="js/intro.js?v=20261010" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js" defer></script>
-  <script src="js/booking.js?v=20261010" defer></script>
-  <script src="js/reviews.js?v=20261010" defer></script>
-  <script src="js/main.js?v=20261010" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4.4.1/dist/email.min.js"
+          integrity="sha256-BS9pFqIbpb4UA2ZDnoG4StETY8hN+6KgbyCMe0pvbV8=" crossorigin="anonymous" defer></script>
+  <script src="js/booking.js?v=20261201" defer></script>
+  <script src="js/reviews.js?v=20261201" defer></script>
+  <script src="js/main.js?v=20261201" defer></script>
   <script src="js/assistant.js?v=20261010" defer></script>
 </body>
 </html>

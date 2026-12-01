@@ -19,7 +19,10 @@
 
 var SHEET_NAME = "Avis";
 var MAX_LEN = 500;                 // longueur max d'un commentaire
-var CODE_VERSION = 4;
+var CODE_VERSION = 5;
+var MAX_BODY_CHARS = 2000;         // taille max d'une requête (anti-abus)
+var RL_MAX = 10;                   // max 10 avis…
+var RL_FENETRE_S = 600;            // …par tranche de 10 minutes (anti-spam)
 
 var HEADERS = ["Horodatage", "Nom", "Note", "Commentaire", "Date", "Heure", "Statut", "Photo", "Vérifié"];
 
@@ -39,6 +42,18 @@ function normDate(v) { return isDate(v) ? Utilities.formatDate(v, tz(), "dd/MM/y
 function normTime(v) { return isDate(v) ? Utilities.formatDate(v, tz(), "HH:mm") : String(v || "").trim(); }
 // Retire toute balise HTML (sécurité anti-injection / XSS côté serveur).
 function clean(s) { return String(s || "").replace(/<[^>]*>/g, "").trim(); }
+// Retire en plus les caractères de contrôle (sauf retour à la ligne).
+function cleanInput(s) { return clean(String(s || "").replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, " ")); }
+// Apostrophe en tête = texte brut : « =IMPORTXML(...) » ne devient jamais une formule.
+function asText(s) { return s ? "'" + s : ""; }
+function rateLimited() {
+  var cache = CacheService.getScriptCache();
+  var key = "rl_" + Math.floor(Date.now() / (RL_FENETRE_S * 1000));
+  var n = parseInt(cache.get(key), 10) || 0;
+  if (n >= RL_MAX) return true;
+  cache.put(key, String(n + 1), RL_FENETRE_S + 60);
+  return false;
+}
 
 /* ============ GET : liste des avis CONFIRMÉS, du plus récent au plus ancien ============ */
 function doGet() {
@@ -79,20 +94,27 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var d = JSON.parse(e.postData.contents);
+    var raw = (e && e.postData && e.postData.contents) || "";
+    if (!raw || raw.length > MAX_BODY_CHARS) return json({ ok: false, error: "Champs invalides." });
+    var d;
+    try { d = JSON.parse(raw); } catch (pe) { return json({ ok: false, error: "Champs invalides." }); }
+    if (!d || typeof d !== "object") return json({ ok: false, error: "Champs invalides." });
+    // Piège à robots : champ invisible pour un humain. Rempli → ignoré en silence.
+    if (String(d.website || "").trim()) return json({ ok: true });
     // Validation + nettoyage CÔTÉ SERVEUR (ne jamais faire confiance au client).
-    var nom = clean(d.nom).slice(0, 60);
-    var note = Math.max(1, Math.min(5, parseInt(d.note, 10) || 0));
-    var commentaire = clean(d.commentaire).slice(0, MAX_LEN);
-    if (!nom || !commentaire || !note) return json({ ok: false, error: "Champs invalides." });
+    var nom = cleanInput(d.nom).slice(0, 60);
+    var note = parseInt(d.note, 10);
+    var commentaire = cleanInput(d.commentaire).slice(0, MAX_LEN);
+    if (!nom || !commentaire || !(note >= 1 && note <= 5)) return json({ ok: false, error: "Champs invalides." });
+    if (rateLimited()) return json({ ok: false, error: "Trop d'avis envoyés, réessayez plus tard." });
 
     var now = new Date();
     // Apostrophe en tête = force le format texte (Sheets ne reformate pas la date/heure).
     sheet().appendRow([
       now,                                              // A Horodatage (created_at)
-      nom,                                              // B Nom
+      asText(nom),                                      // B Nom (texte brut, jamais une formule)
       note,                                             // C Note (1-5)
-      commentaire,                                      // D Commentaire
+      asText(commentaire),                              // D Commentaire (texte brut)
       "'" + Utilities.formatDate(now, tz(), "dd/MM/yyyy"), // E Date
       "'" + Utilities.formatDate(now, tz(), "HH:mm"),      // F Heure
       "En attente",                                     // G Statut (à valider : passe à « Confirmé » pour publier)
@@ -101,7 +123,8 @@ function doPost(e) {
     ]);
     return json({ ok: true });
   } catch (err) {
-    return json({ ok: false, error: String(err) });
+    console.error("doPost avis : " + err);
+    return json({ ok: false, error: "Erreur serveur" });
   } finally {
     lock.releaseLock();
   }

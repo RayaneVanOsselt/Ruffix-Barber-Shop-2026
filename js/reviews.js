@@ -376,6 +376,13 @@
     const fb = document.getElementById("reviewFeedback");
     const show = (type, msg) => { fb.className = `booking-feedback is-visible is-${type}`; fb.textContent = msg; };
 
+    // Champ piège anti-robots rempli → on fait mine d'avoir réussi, sans rien envoyer.
+    if (form.website && (form.website.value || "").trim()) {
+      show("success", T("rev.thanks", "Merci ! Votre avis a bien été reçu. Il sera vérifié puis publié."));
+      form.reset(); selectedNote = 0; paintStars(); updateCount();
+      return;
+    }
+
     const nom = (form.nom.value || "").trim();
     const commentaire = (form.commentaire.value || "").trim();
     if (!nom) return show("error", T("rev.errName", "Merci d'indiquer votre nom."));

@@ -1,0 +1,8 @@
+# Fichiers système macOS (ne doivent pas être publiés sur le site)
+.DS_Store
+._*
+# Fichier « Icon\r » créé par le Finder (le « ? » attrape le retour chariot final)
+Icon?
+
+# Réglages locaux de Claude Code
+.claude/settings.local.json
