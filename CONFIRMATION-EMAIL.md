@@ -51,7 +51,7 @@ est généré et stocké côté serveur (Script Properties).
 
 ## 6. Utilisation
 - **Automatique** : passe la colonne **Statut** d'une ligne à **`Confirmé`** →
-  l'e-mail part tout seul (quelques secondes, ou ≤ 1 min via le filet).
+  l'e-mail part tout seul (quelques secondes, ou ≤ 5 min via le filet). Rien n'est envoyé si le RDV est déjà passé.
 - **Manuel** : menu **Gestion des réservations** :
   - *Confirmer la réservation sélectionnée* → statut Confirmé + couleur + créneau bloqué + e-mail ;
   - *Envoyer l'e-mail de confirmation* → (si Confirmé, non encore envoyé) ;

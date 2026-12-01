@@ -524,6 +524,16 @@ Merci de me confirmer ce créneau.
     }
 
     const data = new FormData(form);
+
+    // Champ piège anti-robots rempli → robot : on fait mine d'avoir réussi,
+    // sans rien enregistrer ni envoyer.
+    if ((data.get("website") || "").trim()) {
+      form.reset();
+      state.selectedDate = null; state.selectedTime = null;
+      renderWeek(); updateSummary();
+      return showFeedback(feedback, "success", tr("resa.ok", "Votre demande de rendez-vous a bien été envoyée."));
+    }
+
     const payload = {
       service:   service.nom,
       prix:      service.prix,

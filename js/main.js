@@ -249,6 +249,13 @@
       ev.preventDefault();
       if (!form.checkValidity()) { form.reportValidity(); return; }
       const data = new FormData(form);
+      // Champ piège anti-robots rempli → on fait mine d'avoir réussi, sans rien envoyer.
+      if ((data.get("website") || "").trim()) {
+        feedback.className = "booking-feedback is-visible is-success";
+        feedback.textContent = TR("contact.ok", "Merci ! Votre message a bien été envoyé.");
+        form.reset();
+        return;
+      }
       const payload = {
         nom:     (data.get("nom") || "").trim(),
         email:   (data.get("email") || "").trim(),
@@ -348,8 +355,22 @@
     }
   }
 
+  /* ============ 12. LOGO PARTENAIRE : image de repli ======== */
+  // (Remplace l'ancien attribut onerror="…" dans index.html : la politique de
+  //  sécurité du site interdit désormais tout code JavaScript écrit dans le HTML.)
+  function initLogoFallback() {
+    document.querySelectorAll(".collab-card__logo").forEach((img) => {
+      img.addEventListener("error", () => {
+        const f = img.parentNode && img.parentNode.querySelector(".collab-card__emblem-fallback");
+        if (f) f.hidden = false;
+        img.remove();
+      }, { once: true });
+    });
+  }
+
   /* =========================== INIT ========================== */
   function init() {
+    initLogoFallback();
     injectConfig();
     initEmailJS();
     initNavbarScroll();

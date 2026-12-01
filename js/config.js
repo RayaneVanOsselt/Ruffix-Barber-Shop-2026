@@ -285,6 +285,9 @@ creneauxBloques: [
 
      ⚠️ Garde bien les backticks ` ` autour du code : ils permettent de
         coller le code tel quel, même s'il contient des guillemets.
+     🔒 Si le widget charge un script (<script src="https://…">), ajoute son
+        domaine dans « script-src » de la balise Content-Security-Policy en
+        haut de index.html, sinon le navigateur le bloquera (sécurité).
      Tant que c'est vide, une jolie grille de repli s'affiche (aucune page vide).
   ------------------------------------------------------------------- */
   instagramFeed: ``,
@@ -300,6 +303,8 @@ creneauxBloques: [
          • Trustindex.io   (le plus simple, carrousel inclus)
          • Elfsight.com
        Colle leur code ENTRE LES BACKTICKS ci-dessous. Vide = carte de repli.
+       🔒 Ajoute aussi le domaine de leur script dans « script-src » de la
+          Content-Security-Policy en haut de index.html (ex : https://cdn.trustindex.io).
 
      reviewLink : lien direct pour LAISSER un avis. Récupère-le dans ta fiche
        Google Business → « Demander des avis » (type https://g.page/r/…).

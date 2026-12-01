@@ -20,7 +20,14 @@
 
 var SHEET_NAME = "Reservations";   // nom de l'onglet du Google Sheet
 var PAS_MIN = 15;                  // pas des créneaux (doit correspondre à config.js)
-var CODE_VERSION = 8;              // témoin : permet de vérifier quelle version est déployée
+var CODE_VERSION = 9;              // témoin : permet de vérifier quelle version est déployée
+
+/* ---------- Sécurité du formulaire public (doPost) ---------- */
+var MAX_BODY_CHARS = 4000;         // taille max d'une demande (anti-abus)
+var MAX_DUREE_MIN  = 240;          // durée max acceptée pour une prestation (4 h)
+var MAX_JOURS_AVANCE = 400;        // on refuse les dates à plus de ~13 mois
+var RL_MAX = 20;                   // max 20 demandes…
+var RL_FENETRE_S = 600;            // …par tranche de 10 minutes (tout le site confondu)
 
 /* ---------------------------------------------------------------------
    STATUTS (colonne J du Sheet) — pilotent la couleur sur le site :
@@ -48,7 +55,13 @@ function isDate(v) {
 function normDate(v, tz) {
   // Google Sheets peut convertir "2026-07-14" en objet Date : on re-normalise.
   if (isDate(v)) return Utilities.formatDate(v, tz, "yyyy-MM-dd");
-  return String(v).trim();
+  var s = String(v == null ? "" : v).trim();
+  // Saisies manuelles tolérées : "2026-12-1" ou "1/12/2026" → "2026-12-01"
+  var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return m[1] + "-" + pad2(+m[2]) + "-" + pad2(+m[3]);
+  m = s.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})$/);
+  if (m) return m[3] + "-" + pad2(+m[2]) + "-" + pad2(+m[1]);
+  return s;
 }
 
 function normTime(v, tz) {
@@ -58,17 +71,23 @@ function normTime(v, tz) {
     var mins = Math.round(v * 24 * 60);
     return pad2(Math.floor(mins / 60) % 24) + ":" + pad2(mins % 60);
   }
-  var p = String(v).trim().split(":");
-  if (p.length < 2) return String(v).trim();
-  return pad2(parseInt(p[0], 10)) + ":" + pad2(parseInt(p[1], 10));
+  // Saisies manuelles tolérées : "19:00", "19h00", "19h", "19" → "19:00"
+  var s = String(v == null ? "" : v).trim().toLowerCase().replace(/\s+/g, "");
+  var m = s.match(/^(\d{1,2})(?:[:h.](\d{1,2})?)?$/);
+  if (!m) return s;
+  return pad2(+m[1]) + ":" + pad2(+(m[2] || 0));
 }
 
 // Développe une réservation en tous les créneaux de 15 min qu'elle occupe.
 // Ex : 11:00 pour 45 min -> ["11:00","11:15","11:30"].
+// La durée est bornée (MAX_DUREE_MIN) : une valeur absurde dans le Sheet ne
+// peut plus faire tourner le script en boucle et bloquer le site.
 function slotsForBooking(heure, dureeMin) {
-  var n = Math.max(1, Math.ceil(Number(dureeMin) / PAS_MIN));
+  var d = Math.min(MAX_DUREE_MIN, Number(dureeMin) || PAS_MIN);
+  var n = Math.max(1, Math.ceil(d / PAS_MIN));
   var parts = String(heure).split(":");
   var start = parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+  if (isNaN(start)) return [];
   var out = [];
   for (var k = 0; k < n; k++) {
     var t = start + k * PAS_MIN;
@@ -145,8 +164,94 @@ function doGet(e) {
       occupied:  flatten(m.confirmed)                      // compatibilité
     });
   } catch (err) {
-    return jsonOut({ ok: false, error: String(err) });
+    // Le détail reste dans les journaux d'exécution (Apps Script → Exécutions),
+    // il n'est pas exposé aux visiteurs du site.
+    console.error("doGet : " + err);
+    return jsonOut({ ok: false, error: "Erreur serveur" });
   }
+}
+
+/* =====================================================================
+   SÉCURITÉ DU FORMULAIRE PUBLIC
+   Le web app est accessible à « Tout le monde » : n'importe qui peut lui
+   envoyer des données, pas seulement le site. On ne fait donc JAMAIS
+   confiance au contenu reçu.
+   ===================================================================== */
+
+// Texte nettoyé : sans caractères de contrôle ni chevrons, longueur bornée.
+function cleanText_(v, max) {
+  return String(v == null ? "" : v)
+    .replace(/[\u0000-\u001F\u007F<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+// Écrit une valeur en TEXTE dans le Sheet. L'apostrophe empêche Google Sheets
+// d'interpréter "=IMPORTXML(...)", "+32…", "@…" comme une formule
+// (injection de formule) ou de reformater dates / heures / téléphones.
+function asText_(s) { return s ? "'" + s : ""; }
+
+// Limite de débit globale (anti-spam / anti-robot) — appelée sous verrou.
+function rateLimited_() {
+  var cache = CacheService.getScriptCache();
+  var key = "rl_" + Math.floor(Date.now() / (RL_FENETRE_S * 1000));
+  var n = parseInt(cache.get(key), 10) || 0;
+  if (n >= RL_MAX) return true;
+  cache.put(key, String(n + 1), RL_FENETRE_S + 60);
+  return false;
+}
+
+// Valide et nettoie une demande. Renvoie l'objet propre, ou null si invalide.
+function validateBooking_(d) {
+  if (!d || typeof d !== "object") return null;
+
+  var dateISO = String(d.dateISO || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return null;
+  var parsed = Utilities.parseDate(dateISO, TZ, "yyyy-MM-dd");      // date réelle ? (pas de 31/02)
+  if (!parsed || Utilities.formatDate(parsed, TZ, "yyyy-MM-dd") !== dateISO) return null;
+  var today = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
+  var maxDay = Utilities.formatDate(new Date(Date.now() + MAX_JOURS_AVANCE * 86400000), TZ, "yyyy-MM-dd");
+  if (dateISO < today || dateISO > maxDay) return null;             // pas dans le passé, pas trop loin
+
+  var hm = String(d.heure || "").trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!hm || (+hm[2]) % PAS_MIN !== 0) return null;                 // créneau aligné sur 15 min
+
+  var duree = parseInt(d.dureeMin, 10);
+  if (!(duree >= PAS_MIN && duree <= MAX_DUREE_MIN)) return null;
+
+  var o = {
+    dateISO: dateISO,
+    heure: hm[0],
+    dureeMin: duree,
+    service: cleanText_(d.service, 60),
+    prenom: cleanText_(d.prenom, 60),
+    nom: cleanText_(d.nom, 60),
+    telephone: cleanText_(d.telephone, 30),
+    email: cleanText_(d.email, 120),
+    notes: cleanText_(d.notes, 500)
+  };
+  if (!o.prenom && !o.nom) return null;
+  if (o.telephone && !/^[+0-9 ().\/-]{6,30}$/.test(o.telephone)) return null;
+  if (o.email && !validEmail_(o.email)) return null;
+  if (!o.telephone && !o.email) return null;                        // il faut pouvoir recontacter le client
+  return o;
+}
+
+// La même personne a-t-elle déjà une demande active sur ce créneau ? (double clic, renvoi…)
+function isDuplicateBooking_(sheet, o) {
+  var tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  var rows = sheet.getDataRange().getValues();
+  var email = o.email.toLowerCase(), tel = o.telephone.replace(/\D/g, "");
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i];
+    if (statutType(r[COL_STATUT]) === "ignore") continue;
+    if (normDate(r[COL_DATE], tz) !== o.dateISO || normTime(r[COL_HEURE], tz) !== o.heure) continue;
+    var rEmail = String(r[COL_EMAIL] || "").trim().toLowerCase();
+    var rTel = String(r[COL_TEL] || "").replace(/\D/g, "");
+    if ((email && rEmail === email) || (tel && rTel === tel)) return true;
+  }
+  return false;
 }
 
 /* =====================================================================
@@ -163,43 +268,63 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var data = JSON.parse(e.postData.contents);
-    if (!data.dateISO || !data.heure) return jsonOut({ ok: false, error: "date/heure manquante" });
+    var raw = (e && e.postData && e.postData.contents) || "";
+    if (!raw || raw.length > MAX_BODY_CHARS) return jsonOut({ ok: false, error: "Demande invalide" });
+
+    var input;
+    try { input = JSON.parse(raw); } catch (pe) { return jsonOut({ ok: false, error: "Demande invalide" }); }
+
+    // Piège à robots : champ invisible pour un humain. Rempli → on ignore sans le dire.
+    if (input && String(input.website || "").trim()) return jsonOut({ ok: true });
+
+    var data = validateBooking_(input);
+    if (!data) return jsonOut({ ok: false, error: "Demande invalide" });
+
+    var sheet = getSheet();
+    if (!sheet) throw new Error("Onglet « " + SHEET_NAME + " » introuvable");
 
     // Anti double-réservation : on ne refuse QUE si un rendez-vous CONFIRMÉ
     // occupe déjà le créneau. Une demande en attente (orange) ne bloque pas.
     var m = bookingMaps();
     var dayTaken = m.confirmed[data.dateISO] || {};
-    var wanted = slotsForBooking(data.heure, data.dureeMin || PAS_MIN);
+    var wanted = slotsForBooking(data.heure, data.dureeMin);
     for (var i = 0; i < wanted.length; i++) {
       if (dayTaken[wanted[i]]) return jsonOut({ ok: false, taken: true });
     }
 
+    // Même client, même créneau, déjà enregistré (double clic…) → pas de doublon.
+    if (isDuplicateBooking_(sheet, data)) return jsonOut({ ok: true });
+
+    // Trop de demandes en peu de temps → probablement un robot.
+    if (rateLimited_()) return jsonOut({ ok: false, error: "Trop de demandes, réessayez plus tard" });
+
     // L'apostrophe force le format TEXTE : Sheets ne transforme plus
-    // "2026-07-22" en date ni "14:00" en heure (source de bugs de lecture).
-    getSheet().appendRow([
+    // "2026-07-22" en date ni "14:00" en heure, et aucune saisie ne peut
+    // devenir une formule.
+    sheet.appendRow([
       new Date(),                     // A Horodatage
-      "'" + data.dateISO,             // B Date   (texte "AAAA-MM-JJ")
-      "'" + data.heure,               // C Heure  (texte "HH:MM")
-      data.service || "",             // D Service
-      data.dureeMin || "",            // E DureeMin
-      data.prenom || "",              // F Prenom
-      data.nom || "",                 // G Nom
-      "'" + (data.telephone || ""),   // H Telephone (apostrophe = garde le format texte)
-      data.email || "",               // I Email
+      asText_(data.dateISO),          // B Date   (texte "AAAA-MM-JJ")
+      asText_(data.heure),            // C Heure  (texte "HH:MM")
+      asText_(data.service),          // D Service
+      data.dureeMin,                  // E DureeMin (nombre validé)
+      asText_(data.prenom),           // F Prenom
+      asText_(data.nom),              // G Nom
+      asText_(data.telephone),        // H Telephone
+      asText_(data.email),            // I Email
       "En attente de confirmation",   // J Statut → 🟠 orange tant que non validé
-      data.notes || "",               // K Notes (optionnel)
+      asText_(data.notes),            // K Notes (optionnel)
       "", "",                         // L / M (agenda) — remplis par la synchro
       "'" + genBookingId_()           // N booking_id (identifiant unique)
     ]);
-    // Synchro Google Agenda immédiate (ne JAMAIS bloquer l'enregistrement si l'agenda échoue).
-    // NB : la demande est « En attente » → aucun événement ni e-mail n'est créé ici.
-    try { syncCalendar_(); } catch (calErr) { /* la réservation est déjà sauvegardée */ }
+    // NB : une demande « En attente » ne crée AUCUN événement d'agenda : il n'y a
+    // donc rien à synchroniser ici (la réponse au client est plus rapide).
+    // L'événement est créé dès que le statut passe à « Confirmé ».
     // (Optionnel) e-mail admin serveur avec boutons Confirmer/Refuser, si activé.
     try { if (BIZ.adminEmail) notifyAdminNewBooking_(); } catch (aErr) {}
     return jsonOut({ ok: true });
   } catch (err) {
-    return jsonOut({ ok: false, error: String(err) });
+    console.error("doPost : " + err);
+    return jsonOut({ ok: false, error: "Erreur serveur" });
   } finally {
     lock.releaseLock();
   }
@@ -304,81 +429,142 @@ function rowHash_(title, start, end, desc) {
 
 /* =====================================================================
    CŒUR DE LA SYNCHRO — réconcilie la feuille avec le calendrier.
-   (sans verrou : appelé soit sous le verrou de doPost, soit via le
-    wrapper verrouillé syncReservationsToCalendar)
+   (sans verrou : toujours appelé via le wrapper verrouillé
+    syncReservationsToCalendar)
+
+   ⚠️ Pourquoi cette version (v9) : avant, le script ne vérifiait l'agenda
+   QUE si la ligne avait changé, et via getEventById() — qui renvoie aussi
+   les événements SUPPRIMÉS. Résultat : après un nettoyage (événements
+   effacés à la main, lignes recopiées, agenda recréé…), les colonnes L/M
+   pointaient vers des événements morts et plus rien ne s'affichait, sans
+   aucune erreur. Désormais, à CHAQUE passage :
+     1. on lit les événements réellement présents dans l'agenda (getEvents,
+        qui ignore les événements supprimés) ;
+     2. toute ligne « Confirmé » sans événement vivant → événement recréé ;
+     3. deux lignes qui partagent le même ID (ligne copiée-collée) → chacune
+        obtient son propre événement ;
+     4. événements Rufix À VENIR qui ne correspondent plus à aucune ligne
+        (ligne supprimée à la main) → retirés de l'agenda.
+        Les événements passés et ceux ajoutés à la main ne sont jamais touchés.
+   opts.force = true : réécrit tous les événements même sans changement.
    ===================================================================== */
-function syncCalendar_() {
+var DAY_MS = 86400000;
+
+function syncCalendar_(opts) {
+  opts = opts || {};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var tz = ss.getSpreadsheetTimeZone();
+  var sheetTz = ss.getSpreadsheetTimeZone();   // pour LIRE les cellules date/heure du Sheet
   var sheet = getSheet();
-  if (!sheet) return;
+  if (!sheet) throw new Error("Onglet « " + SHEET_NAME + " » introuvable : vérifie le nom exact de l'onglet (Reservations).");
   ensureSyncHeaders_(sheet);
 
   var cal = getBookingCalendar_();
-  var rng = sheet.getDataRange();
-  var rows = rng.getValues();
-  // On écrit L (ID) et M (hash) en une fois à la fin : on prépare 2 colonnes.
-  var evCol = [], hashCol = [], dirty = false;
+  var rows = sheet.getDataRange().getValues();
+  var nowMs = Date.now();
+  var stats = { lignes: Math.max(0, rows.length - 1), confirmes: 0, crees: 0, misAJour: 0, retires: 0, orphelins: 0 };
 
+  // --- 1) Ce que la feuille demande ---
+  var plan = [];
+  var minMs = nowMs, maxMs = nowMs;
   for (var i = 1; i < rows.length; i++) {
     var r = rows[i];
-    var eventId = String(r[COL_EVENT] || "").trim();
-    var hash    = String(r[COL_HASH] || "").trim();
+    var p = { eventId: String(r[COL_EVENT] || "").trim(), hash: String(r[COL_HASH] || "").trim(), want: false };
+    plan.push(p);
 
-    var dateISO = normDate(r[COL_DATE], tz);
-    var heure   = normTime(r[COL_HEURE], tz);
-    var type    = statutType(r[COL_STATUT]);
-    var hasCore = dateISO && heure && (String(r[COL_NOM] || "").trim() || String(r[COL_PRENOM] || "").trim());
-
-    // --- Cas 1 : l'événement NE doit PAS exister ---
-    // On ne crée l'événement QUE si le statut est « Confirmé ».
-    // « En attente de confirmation », « Annulé », « Refusé », ligne vide → aucun
-    // événement (et on supprime celui qui existerait déjà, ex. après un retour en attente).
-    if (type !== "confirmed" || !hasCore) {
-      if (eventId) {
-        try { var ex = cal.getEventById(eventId); if (ex) ex.deleteEvent(); } catch (e) {}
-        eventId = ""; hash = ""; dirty = true;
-      }
-      evCol.push([eventId]); hashCol.push([hash]);
+    var dateISO = normDate(r[COL_DATE], sheetTz);
+    var heure   = normTime(r[COL_HEURE], sheetTz);
+    var hasName = String(r[COL_NOM] || "").trim() || String(r[COL_PRENOM] || "").trim();
+    // Un événement n'existe QUE pour une ligne « Confirmé » complète.
+    // « En attente », « Annulé », « Refusé », ligne vide → aucun événement.
+    if (statutType(r[COL_STATUT]) !== "confirmed" || !hasName) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateISO) || !/^\d{2}:\d{2}$/.test(heure)) {
+      console.warn("Ligne " + (i + 1) + " confirmée mais date/heure illisible : « " + dateISO + " » / « " + heure + " »");
       continue;
     }
-
-    // --- Cas 2 : statut « Confirmé » → l'événement DOIT exister (création ou mise à jour) ---
-    var dureeMin = Math.max(PAS_MIN, parseInt(r[COL_DUREE], 10) || PAS_MIN);
-    var start = Utilities.parseDate(dateISO + " " + heure, tz, "yyyy-MM-dd HH:mm");
-    var end   = new Date(start.getTime() + dureeMin * 60000);
+    // Heure du salon (Bruxelles), quel que soit le fuseau réglé sur le Sheet.
+    var start = Utilities.parseDate(dateISO + " " + heure, TZ, "yyyy-MM-dd HH:mm");
+    if (!start || isNaN(start.getTime())) continue;
+    var dureeMin = Math.min(MAX_DUREE_MIN, Math.max(PAS_MIN, parseInt(r[COL_DUREE], 10) || PAS_MIN));
+    var end = new Date(start.getTime() + dureeMin * 60000);
     var client = (String(r[COL_PRENOM] || "").trim() + " " + String(r[COL_NOM] || "").trim()).trim();
-    var title = eventTitle_(r[COL_PRENOM], r[COL_NOM], r[COL_SERVICE]);
-    var desc = eventDescription_({
+    p.want = true;
+    p.title = eventTitle_(r[COL_PRENOM], r[COL_NOM], r[COL_SERVICE]);
+    p.start = start; p.end = end;
+    p.desc = eventDescription_({
       client: client, service: r[COL_SERVICE], dateISO: dateISO, heure: heure,
-      heureFin: Utilities.formatDate(end, tz, "HH:mm"), dureeMin: dureeMin,
+      heureFin: Utilities.formatDate(end, TZ, "HH:mm"), dureeMin: dureeMin,
       tel: String(r[COL_TEL] || "").trim(), email: String(r[COL_EMAIL] || "").trim(),
       notes: String(r[COL_NOTES] || "").trim(), statut: String(r[COL_STATUT] || "").trim()
     });
-    var sig = rowHash_(title, start, end, desc);
+    p.sig = rowHash_(p.title, start, end, p.desc);
+    stats.confirmes++;
+    minMs = Math.min(minMs, start.getTime());
+    maxMs = Math.max(maxMs, end.getTime());
+  }
 
-    if (!eventId) {
-      // Création
-      var ev = cal.createEvent(title, start, end, { description: desc, location: "Rufix Barber" });
-      ev.setTag("app", EVENT_TAG);
-      eventId = ev.getId(); hash = sig; dirty = true;
-    } else if (sig !== hash) {
-      // Mise à jour (ou re-création si l'événement a été supprimé à la main)
-      var cur = null;
-      try { cur = cal.getEventById(eventId); } catch (e) {}
-      if (!cur) {
-        var ev2 = cal.createEvent(title, start, end, { description: desc, location: "Rufix Barber" });
-        ev2.setTag("app", EVENT_TAG);
-        eventId = ev2.getId();
-      } else {
-        cur.setTitle(title);
-        cur.setTime(start, end);
-        cur.setDescription(desc);
+  // --- 2) Ce qui existe VRAIMENT dans l'agenda (les événements supprimés n'y sont pas) ---
+  var from = new Date(minMs - DAY_MS);
+  var to = new Date(Math.max(maxMs, nowMs + MAX_JOURS_AVANCE * DAY_MS) + DAY_MS);
+  var live = {};
+  cal.getEvents(from, to).forEach(function (ev) { live[ev.getId()] = ev; });
+
+  // --- 3) Réconciliation ligne par ligne ---
+  var used = {};                       // ID déjà attribués à une ligne (détecte les copies)
+  var evCol = [], hashCol = [], dirty = false;
+  plan.forEach(function (p) {
+    var id = p.eventId, hash = p.hash;
+
+    if (!p.want) {
+      // Plus d'événement attendu : on retire celui qui existerait encore.
+      if (id) {
+        if (!used[id]) {
+          var ex = live[id] || safeGetEvent_(cal, id);
+          if (ex) { try { ex.deleteEvent(); stats.retires++; } catch (e) {} }
+          delete live[id];
+        }
+        id = ""; hash = ""; dirty = true;
       }
-      hash = sig; dirty = true;
+      evCol.push([id]); hashCol.push([hash]);
+      return;
     }
 
-    evCol.push([eventId]); hashCol.push([hash]);
+    var ev = (id && !used[id]) ? live[id] : null;
+    if (!ev) {
+      // Absent de l'agenda (supprimé à la main, agenda recréé, ID copié d'une
+      // autre ligne…) → on le (re)crée. Si un ancien événement hors de la
+      // fenêtre existe encore, on le retire pour ne pas faire de doublon.
+      if (id && !used[id]) {
+        var old = safeGetEvent_(cal, id);
+        if (old) { try { old.deleteEvent(); } catch (e) {} }
+      }
+      ev = cal.createEvent(p.title, p.start, p.end, { description: p.desc, location: "Rufix Barber" });
+      ev.setTag("app", EVENT_TAG);
+      id = ev.getId(); hash = p.sig; dirty = true; stats.crees++;
+    } else if (opts.force || p.sig !== hash || eventDiffers_(ev, p)) {
+      // Ligne modifiée, ou événement dont le contenu ne correspond plus à la
+      // ligne (modifié à la main dans l'Agenda, écrasé par une ligne copiée…).
+      ev.setTitle(p.title);
+      ev.setTime(p.start, p.end);
+      ev.setDescription(p.desc);
+      hash = p.sig; dirty = true; stats.misAJour++;
+    }
+    used[id] = true;
+    evCol.push([id]); hashCol.push([hash]);
+  });
+
+  // --- 4) Ménage : événements Rufix À VENIR qui ne correspondent plus à aucune ligne ---
+  // (garde-fou : si la feuille est vide, on ne touche à rien — évite une
+  //  suppression massive après une fausse manœuvre)
+  if (rows.length > 1) {
+    Object.keys(live).forEach(function (id) {
+      if (used[id]) return;
+      var ev = live[id];
+      try {
+        if (ev.getTag("app") !== EVENT_TAG) return;              // ajouté à la main → intouchable
+        if (ev.getEndTime().getTime() < nowMs) return;          // passé → historique conservé
+        ev.deleteEvent(); stats.orphelins++;
+      } catch (e) {}
+    });
   }
 
   // Écriture groupée des colonnes L et M (seulement si quelque chose a changé)
@@ -386,49 +572,167 @@ function syncCalendar_() {
     sheet.getRange(2, COL_EVENT + 1, evCol.length, 1).setValues(evCol);
     sheet.getRange(2, COL_HASH + 1, hashCol.length, 1).setValues(hashCol);
   }
+  stats.agenda = cal.getName();
+  return stats;
+}
+
+// L'événement affiché dans l'Agenda correspond-il (titre + horaire) à la ligne ?
+function eventDiffers_(ev, p) {
+  try {
+    return ev.getTitle() !== p.title ||
+           ev.getStartTime().getTime() !== p.start.getTime() ||
+           ev.getEndTime().getTime() !== p.end.getTime();
+  } catch (e) { return true; }
+}
+
+// getEventById peut lever une exception ou renvoyer un événement supprimé :
+// on ne s'en sert que pour NETTOYER, jamais pour décider qu'un événement existe.
+function safeGetEvent_(cal, id) {
+  try { return cal.getEventById(id); } catch (e) { return null; }
+}
+
+/* ---------- Mémorise le résultat de la dernière synchro (pour le Diagnostic) ---------- */
+function saveSyncStatus_(status) {
+  try {
+    status.at = Utilities.formatDate(new Date(), TZ, "dd/MM/yyyy HH:mm:ss");
+    PropertiesService.getScriptProperties().setProperty("RUFIX_LAST_SYNC", JSON.stringify(status));
+  } catch (e) {}
 }
 
 /* ---------- Wrapper VERROUILLÉ (déclencheurs + lancement manuel) ---------- */
-function syncReservationsToCalendar() {
+function syncReservationsToCalendar(opts) {
+  // Un déclencheur horaire passe un objet « événement » en paramètre : on l'ignore.
+  opts = (opts && opts.force === true) ? opts : {};
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(30000);
-    syncCalendar_();                    // 1) agenda : crée/maj/supprime l'événement
+    var stats;
+    try {
+      stats = syncCalendar_(opts);      // 1) agenda : crée/maj/supprime les événements
+    } catch (err) {
+      saveSyncStatus_({ ok: false, error: String(err) });
+      console.error("Synchro agenda : " + err);
+      throw err;                        // Google t'envoie alors un e-mail d'échec : utile pour être prévenu
+    }
+    saveSyncStatus_({ ok: true, stats: stats });
     processConfirmationEmails_();       // 2) e-mails : envoie la confirmation aux clients confirmés
+    return stats;
   } finally {
     lock.releaseLock();
   }
 }
 
 /* ---------- Déclencheur d'édition manuelle (modif / annulation) ---------- */
-function onEditSync_(e) {
+function onEditSync(e) {
   // On resynchronise dès qu'une cellule de la feuille des réservations change.
   try {
     if (e && e.range && e.range.getSheet().getName() !== SHEET_NAME) return;
   } catch (err) {}
   syncReservationsToCalendar();
 }
+// Ancien nom (v8 et avant) : conservé pour que les déclencheurs déjà installés
+// continuent de fonctionner jusqu'à la réinstallation.
+function onEditSync_(e) { onEditSync(e); }
 
 /* =====================================================================
    INSTALLATION AUTOMATIQUE DES DÉCLENCHEURS (à lancer UNE fois)
-   - onEditSync_            : synchro immédiate quand on édite la feuille ;
-   - syncReservationsToCalendar : filet de sécurité toutes les minutes.
+   - onEditSync                 : synchro immédiate quand on édite la feuille ;
+   - syncReservationsToCalendar : filet de sécurité toutes les 5 minutes.
+     (Toutes les minutes, c'était 1 440 exécutions par jour : on frôlait la
+      limite Google de 90 min de déclencheurs par jour pour un compte gratuit.
+      Une fois la limite atteinte, TOUTE la synchro s'arrête jusqu'au lendemain.)
    Relançable sans risque : les anciens déclencheurs identiques sont retirés.
    ===================================================================== */
 function installTriggers() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var keep = ["onEditSync_", "syncReservationsToCalendar"];
+  var keep = ["onEditSync_", "onEditSync", "syncReservationsToCalendar"];
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (keep.indexOf(t.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(t);
   });
   // Édition manuelle → synchro instantanée
-  ScriptApp.newTrigger("onEditSync_").forSpreadsheet(ss).onEdit().create();
-  // Filet de sécurité (nouvelles résas du site, changements ratés) toutes les minutes
-  ScriptApp.newTrigger("syncReservationsToCalendar").timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger("onEditSync").forSpreadsheet(ss).onEdit().create();
+  // Filet de sécurité (changements ratés, événement effacé à la main…) toutes les 5 minutes
+  ScriptApp.newTrigger("syncReservationsToCalendar").timeBased().everyMinutes(5).create();
   // Première synchro immédiate + on garantit l'existence du calendrier
-  syncReservationsToCalendar();
+  var stats = syncReservationsToCalendar();
   hideTechnicalColumns_();   // n'affiche que les colonnes utiles
-  return "Synchro installée. Calendrier : " + getBookingCalendar_().getName();
+  var msg = "Synchro installée ✅\nCalendrier : " + stats.agenda +
+            "\nRendez-vous confirmés : " + stats.confirmes +
+            "\nÉvénements créés : " + stats.crees + " · mis à jour : " + stats.misAJour;
+  try { SpreadsheetApp.getUi().alert("Rufix Agenda", msg, SpreadsheetApp.getUi().ButtonSet.OK); } catch (e) {}
+  return msg;
+}
+
+/* =====================================================================
+   🛠️ RÉPARER L'AGENDA — resynchronise TOUT, de force.
+   Recrée les événements manquants, réécrit les autres, supprime les
+   doublons. Ne touche ni aux événements passés, ni à ceux ajoutés à la main.
+   ===================================================================== */
+function reparerAgenda() {
+  var ui = SpreadsheetApp.getUi();
+  var stats = syncReservationsToCalendar({ force: true });
+  ui.alert("Agenda réparé ✅",
+    "Calendrier : " + stats.agenda +
+    "\nRendez-vous confirmés dans la feuille : " + stats.confirmes +
+    "\nÉvénements recréés : " + stats.crees +
+    "\nÉvénements réécrits : " + stats.misAJour +
+    "\nÉvénements retirés (annulés / en attente) : " + stats.retires +
+    "\nÉvénements orphelins retirés : " + stats.orphelins +
+    "\n\nOuvre Google Agenda et coche « " + stats.agenda + " » dans « Mes agendas ».",
+    ui.ButtonSet.OK);
+}
+
+/* =====================================================================
+   🩺 DIAGNOSTIC — affiche l'état complet de la synchro, sans rien modifier.
+   ===================================================================== */
+function diagnosticAgenda() {
+  var ui = SpreadsheetApp.getUi();
+  var L = ["Version du script : " + CODE_VERSION];
+  var sheet = getSheet();
+  if (!sheet) {
+    L.push("❌ Onglet « " + SHEET_NAME + " » INTROUVABLE → renomme l'onglet des réservations exactement « " + SHEET_NAME + " ».");
+    ui.alert("Diagnostic Rufix Agenda", L.join("\n"), ui.ButtonSet.OK);
+    return;
+  }
+  var sheetTz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  var rows = sheet.getDataRange().getValues();
+  var nowMs = Date.now(), confirmes = 0, aVenir = 0, illisibles = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (statutType(rows[i][COL_STATUT]) !== "confirmed") continue;
+    confirmes++;
+    var d = normDate(rows[i][COL_DATE], sheetTz), h = normTime(rows[i][COL_HEURE], sheetTz);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !/^\d{2}:\d{2}$/.test(h)) { illisibles.push(i + 1); continue; }
+    if (Utilities.parseDate(d + " " + h, TZ, "yyyy-MM-dd HH:mm").getTime() >= nowMs) aVenir++;
+  }
+  L.push("✅ Onglet « " + SHEET_NAME + " » : " + (rows.length - 1) + " ligne(s), dont " + confirmes + " « Confirmé » (" + aVenir + " à venir).");
+  if (illisibles.length) L.push("⚠️ Date/heure illisible ligne(s) : " + illisibles.join(", ") + " (format attendu 2026-12-01 et 19:00).");
+  L.push("Fuseau du Sheet : " + sheetTz + " · fuseau du salon : " + TZ);
+
+  try {
+    var cal = getBookingCalendar_();
+    var evs = cal.getEvents(new Date(nowMs), new Date(nowMs + MAX_JOURS_AVANCE * DAY_MS));
+    var nRufix = evs.filter(function (ev) { try { return ev.getTag("app") === EVENT_TAG; } catch (e) { return false; } }).length;
+    L.push("📅 Agenda utilisé : « " + cal.getName() + " »");
+    L.push("    ID : " + cal.getId());
+    L.push("    Événements Rufix à venir : " + nRufix + (nRufix < aVenir ? "  ⚠️ il en manque → menu « Réparer l'agenda »" : "  ✅"));
+    var memes = CalendarApp.getCalendarsByName(CAL_NAME).length;
+    if (memes > 1) L.push("⚠️ " + memes + " agendas portent le nom « " + CAL_NAME + " » : n'affiche que celui dont l'ID est ci-dessus.");
+  } catch (err) {
+    L.push("❌ Agenda inaccessible : " + err);
+  }
+
+  var trig = ScriptApp.getProjectTriggers().map(function (t) {
+    return t.getHandlerFunction() + " (" + String(t.getEventType()).replace("CLOCK", "minuteur").replace("ON_EDIT", "à chaque modification") + ")";
+  });
+  L.push(trig.length ? "⏱️ Déclencheurs : " + trig.join(", ") : "❌ Aucun déclencheur : lance « 1) Installer la synchro auto ».");
+
+  var last = null;
+  try { last = JSON.parse(PropertiesService.getScriptProperties().getProperty("RUFIX_LAST_SYNC") || "null"); } catch (e) {}
+  if (!last) L.push("🕒 Dernière synchro : jamais enregistrée (version précédente du script).");
+  else if (last.ok) L.push("🕒 Dernière synchro : " + last.at + " ✅ (créés " + last.stats.crees + ", mis à jour " + last.stats.misAJour + ", retirés " + (last.stats.retires + last.stats.orphelins) + ")");
+  else L.push("🕒 Dernière synchro : " + last.at + " ❌ ERREUR : " + last.error);
+
+  ui.alert("Diagnostic Rufix Agenda", L.join("\n"), ui.ButtonSet.OK);
 }
 
 /* ---------- Affichage épuré : masque les colonnes techniques (L→R) ----------
@@ -445,12 +749,25 @@ function showTechnicalColumns_() {
   sheet.showColumns(COL_EVENT + 1, (COL_MTRY + 1) - (COL_EVENT + 1) + 1);
 }
 
+// Noms SANS « _ » final pour le menu : Google n'autorise pas toujours un menu
+// à appeler une fonction « privée » (nom terminé par « _ »).
+function masquerColonnesTechniques() { hideTechnicalColumns_(); }
+function afficherColonnesTechniques() { showTechnicalColumns_(); }
+function archiverReservationsPassees() { archivePastReservations_(); }
+function synchroniserMaintenant() {
+  var s = syncReservationsToCalendar();
+  toast_("Synchro OK : " + s.confirmes + " confirmé(s), " + s.crees + " créé(s), " + s.misAJour + " mis à jour.");
+}
+
 /* ---------- Menu pratique dans le Google Sheet ---------- */
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu("Rufix Agenda")
     .addItem("1) Installer la synchro auto", "installTriggers")
-    .addItem("2) Synchroniser maintenant", "syncReservationsToCalendar")
+    .addItem("2) Synchroniser maintenant", "synchroniserMaintenant")
+    .addSeparator()
+    .addItem("🩺 Diagnostic (vérifier que tout va bien)", "diagnosticAgenda")
+    .addItem("🛠️ Réparer l'agenda (tout resynchroniser)", "reparerAgenda")
     .addToUi();
   ui.createMenu("Gestion des réservations")
     .addItem("✅ Confirmer la réservation sélectionnée", "confirmSelectedBooking")
@@ -462,10 +779,10 @@ function onOpen() {
     .addSeparator()
     .addItem("⚠️ Voir la dernière erreur d'envoi", "showLastErrorForSelected")
     .addSeparator()
-    .addItem("🗄️ Archiver les réservations passées", "archivePastReservations_")
+    .addItem("🗄️ Archiver les réservations passées", "archiverReservationsPassees")
     .addSeparator()
-    .addItem("🙈 Masquer les colonnes techniques", "hideTechnicalColumns_")
-    .addItem("👁️ Afficher toutes les colonnes", "showTechnicalColumns_")
+    .addItem("🙈 Masquer les colonnes techniques", "masquerColonnesTechniques")
+    .addItem("👁️ Afficher toutes les colonnes", "afficherColonnesTechniques")
     .addToUi();
 }
 
@@ -732,6 +1049,15 @@ function processConfirmationEmails_(){
     var email = String(r[COL_EMAIL] || "").trim();
     if (!validEmail_(email)) {
       if (!String(r[COL_MERR] || "").trim()) sheet.getRange(i + 1, COL_MERR + 1).setValue("E-mail client absent ou invalide");
+      continue;
+    }
+    // Rendez-vous déjà commencé / passé : un e-mail « votre RDV est confirmé »
+    // n'aurait plus de sens (ex. lignes ressaisies après un nettoyage du Sheet).
+    var dISO = normDate(r[COL_DATE], TZ), hISO = normTime(r[COL_HEURE], TZ);
+    var startMs = /^\d{4}-\d{2}-\d{2}$/.test(dISO) && /^\d{2}:\d{2}$/.test(hISO)
+      ? Utilities.parseDate(dISO + " " + hISO, TZ, "yyyy-MM-dd HH:mm").getTime() : NaN;
+    if (!isNaN(startMs) && startMs < Date.now()) {
+      if (!String(r[COL_MERR] || "").trim()) sheet.getRange(i + 1, COL_MERR + 1).setValue("RDV déjà passé : e-mail automatique non envoyé");
       continue;
     }
     processConfirmationEmailRow_(sheet, i + 1, r, {});
